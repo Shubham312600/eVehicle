@@ -1,0 +1,17 @@
+{
+  "expo": {
+    "name": "eVehicle",
+    "slug": "evehicle",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "scheme": "evehicle",
+    "newArchEnabled": true,
+    "android": {
+      "package": "com.shubham312600.evehicle"
+    },
+    "ios": {
+      "bundleIdentifier": "com.shubham312600.evehicle"
+    }
+  }
+}

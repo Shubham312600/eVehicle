@@ -1,0 +1,14 @@
+{
+  "referenceId": "SMV-TEST-SYNTHETIC",
+  "regNo": "XX00XX0000",
+  "registrationStatus": "VALID",
+  "vehicleClass": "SAMPLE MOTOR CAR",
+  "vehicleManufacturerName": "Demo Motors",
+  "model": "City Hatchback",
+  "registrationDate": "2022-08-12",
+  "rcStatus": "ACTIVE",
+  "rcExpiryDate": "2032-08-11",
+  "insuranceUpto": "2027-08-11",
+  "isCommercial": false,
+  "notice": "SYNTHETIC TEST FIXTURE"
+}

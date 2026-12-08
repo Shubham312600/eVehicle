@@ -1,0 +1,25 @@
+{
+  "status": "success",
+  "statusCode": 200,
+  "result": {
+    "message": "Synthetic fixture only",
+    "response_type": "FULL_DATA",
+    "rcInfo": {
+      "reg_no": "XX00XX0000",
+      "reg_date": "2022-08-12",
+      "reg_upto": "2032-08-11",
+      "fit_upto": "2037-08-11",
+      "status": "SAMPLE",
+      "vehicle_class_desc": "Sample Motor Car",
+      "office_name": "Demo RTO (sample)",
+      "vehicle_manufacturer_name": "Demo Motors",
+      "model": "City Hatchback",
+      "manufacturing_yr": "2022",
+      "fuel_descr": "Petrol",
+      "vehicle_insurance_details": { "insurance_upto": "2027-08-11" },
+      "vehicle_pucc_details": { "pucc_upto": "2026-09-30" },
+      "owner_name": "REDACTED TEST VALUE",
+      "mobile_no": "REDACTED"
+    }
+  }
+}

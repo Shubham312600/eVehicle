@@ -1,0 +1,185 @@
+openapi: 3.1.0
+info:
+  title: eVehicle API
+  version: 1.0.0
+  description: Authorized vehicle RC lookup backend. Provider secrets remain server-side; lookup results are not persisted.
+servers:
+  - url: https://api.example.invalid
+    description: Replace with the deployed HTTPS API origin
+tags:
+  - name: health
+  - name: vehicle
+  - name: admin
+components:
+  securitySchemes:
+    userBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+    adminBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  schemas:
+    ApiError:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, requestId]
+          properties:
+            code: { type: string }
+            message: { type: string }
+            requestId: { type: string }
+    VehicleDetails:
+      type: object
+      required: [registrationNumber, registrationDate, manufacturer, model, manufacturingYear, fuelType, vehicleClass, rtoName, registrationStatus, insuranceValidUntil, pucValidUntil, fitnessValidUntil, dataSource, lastFetchedAt, isMock]
+      properties:
+        registrationNumber: { type: string, example: MH12AB1234 }
+        registrationDate: { type: [string, 'null'] }
+        manufacturer: { type: [string, 'null'] }
+        model: { type: [string, 'null'] }
+        manufacturingYear: { type: [string, 'null'] }
+        fuelType: { type: [string, 'null'] }
+        vehicleClass: { type: [string, 'null'] }
+        rtoName: { type: [string, 'null'] }
+        registrationStatus: { type: [string, 'null'] }
+        insuranceValidUntil: { type: [string, 'null'] }
+        pucValidUntil: { type: [string, 'null'] }
+        fitnessValidUntil: { type: [string, 'null'] }
+        dataSource: { type: string, enum: [mock, stampmitra_sandbox, stampmitra, hyperverge] }
+        lastFetchedAt: { type: string, format: date-time }
+        isMock: { type: boolean }
+    ProviderSettings:
+      type: object
+      required: [providerId, enabled, priority, timeoutMs, maxCallsPerMinute, fallbackOnRateLimit, fallbackOnTimeout]
+      properties:
+        providerId: { type: string, enum: [stampmitra, hyperverge, mock] }
+        enabled: { type: boolean }
+        priority: { type: integer, minimum: 1, maximum: 1000 }
+        timeoutMs: { type: integer, minimum: 250, maximum: 30000 }
+        maxCallsPerMinute: { type: integer, minimum: 0, maximum: 10000 }
+        fallbackOnRateLimit: { type: boolean }
+        fallbackOnTimeout: { type: boolean }
+    ProviderStatus:
+      allOf:
+        - $ref: '#/components/schemas/ProviderSettings'
+        - type: object
+          required: [configured, activationAllowed, mockData, circuit, consecutiveFailures, successes, lastSuccessAt, lastFailureAt]
+          properties:
+            configured: { type: boolean }
+            activationAllowed: { type: boolean }
+            mockData: { type: boolean }
+            circuit: { type: string, enum: [closed, open, half_open] }
+            consecutiveFailures: { type: integer }
+            successes: { type: integer }
+            lastSuccessAt: { type: [string, 'null'], format: date-time }
+            lastFailureAt: { type: [string, 'null'], format: date-time }
+paths:
+  /api/v1/health:
+    get:
+      tags: [health]
+      summary: Report API health and live provider verification status
+      responses:
+        '200':
+          description: Live lookup is verified only after a successful live provider result since this process started.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, liveProviderConfigured, liveLookupVerified]
+                properties:
+                  status: { type: string, enum: [ok, unverified, degraded] }
+                  liveProviderConfigured: { type: boolean }
+                  liveLookupVerified: { type: boolean }
+  /api/v1/health/live:
+    get:
+      tags: [health]
+      summary: Check process liveness
+      responses:
+        '200':
+          description: Process is running.
+  /api/v1/vehicle/lookup:
+    post:
+      tags: [vehicle]
+      summary: Look up a vehicle using the selected authorized provider
+      description: Requires issuer-controlled vehicle_lookup_eligible=true and explicit consent. Never accepts or returns owner name, address, phone, identity, or raw provider payload.
+      security: [{ userBearer: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [registrationNumber, consent]
+              properties:
+                registrationNumber: { type: string, minLength: 5, maxLength: 16, pattern: '^[A-Za-z0-9 .\-]+$' }
+                consent:
+                  type: object
+                  additionalProperties: false
+                  required: [granted, noticeVersion, relationship]
+                  properties:
+                    granted: { const: true }
+                    noticeVersion: { const: vehicle-lookup-v1 }
+                    relationship: { const: owner_or_authorized }
+      responses:
+        '200':
+          description: Vehicle details and source metadata.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/VehicleDetails' }
+        '400': { description: Invalid registration or consent; content: { application/json: { schema: { $ref: '#/components/schemas/ApiError' } } } }
+        '401': { description: Missing or invalid OIDC access token; content: { application/json: { schema: { $ref: '#/components/schemas/ApiError' } } } }
+        '403': { description: Account not eligible; content: { application/json: { schema: { $ref: '#/components/schemas/ApiError' } } } }
+        '404': { description: Provider returned a definitive no-record result; content: { application/json: { schema: { $ref: '#/components/schemas/ApiError' } } } }
+        '429': { description: Request limit exceeded; content: { application/json: { schema: { $ref: '#/components/schemas/ApiError' } } } }
+        '503': { description: No provider is available; content: { application/json: { schema: { $ref: '#/components/schemas/ApiError' } } } }
+  /api/v1/providers/status:
+    get:
+      tags: [admin]
+      summary: Read provider configuration and health
+      security: [{ adminBearer: [] }]
+      responses:
+        '200':
+          description: Provider status; secrets are never included.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [providers]
+                properties:
+                  providers:
+                    type: array
+                    items: { $ref: '#/components/schemas/ProviderStatus' }
+        '401': { description: Admin sign-in required; content: { application/json: { schema: { $ref: '#/components/schemas/ApiError' } } } }
+        '403': { description: Admin role required; content: { application/json: { schema: { $ref: '#/components/schemas/ApiError' } } } }
+  /api/v1/admin/providers/configure:
+    post:
+      tags: [admin]
+      summary: Change provider order and runtime settings without an app update
+      security: [{ adminBearer: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [providers]
+              properties:
+                providers:
+                  type: array
+                  minItems: 3
+                  maxItems: 3
+                  items: { $ref: '#/components/schemas/ProviderSettings' }
+      responses:
+        '200': { description: New runtime provider settings. }
+        '400': { description: Invalid configuration or production mock attempt; content: { application/json: { schema: { $ref: '#/components/schemas/ApiError' } } } }
+        '401': { description: Admin sign-in required; content: { application/json: { schema: { $ref: '#/components/schemas/ApiError' } } } }
+        '403': { description: Admin role required; content: { application/json: { schema: { $ref: '#/components/schemas/ApiError' } } } }
+        '409': { description: Credentials missing or live providers disabled by backend authentication mode; content: { application/json: { schema: { $ref: '#/components/schemas/ApiError' } } } }

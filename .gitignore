@@ -1,0 +1,12 @@
+node_modules/
+.npm-cache/
+**/.npm-cache/
+.expo/
+dist/
+web-build/
+*.log
+.env
+.env.*
+!.env.example
+android/
+ios/
