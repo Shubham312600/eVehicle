@@ -4,9 +4,10 @@ import type { AppConfig } from './config.js';
 import { ApiError } from './domain/errors.js';
 
 export type VehicleUser = { subject: string; eligible: boolean };
+export type VehicleIdentity = { subject: string; issuer: string };
 
 declare module 'fastify' {
-  interface FastifyRequest { vehicleUser?: VehicleUser; }
+  interface FastifyRequest { vehicleUser?: VehicleUser; vehicleIdentity?: VehicleIdentity; }
 }
 
 function readBearer(value: string | undefined): string | null {
@@ -39,6 +40,7 @@ export function createUserAuthenticator(config: AppConfig) {
   return async function authenticateUser(request: FastifyRequest, _reply: FastifyReply): Promise<void> {
     if (config.authMode === 'development' && config.nodeEnv !== 'production') {
       request.vehicleUser = { subject: 'local-development-user', eligible: true };
+      request.vehicleIdentity = { subject: 'local-development-user', issuer: 'development' };
       return;
     }
     const token = readBearer(request.headers.authorization);
@@ -54,6 +56,24 @@ export function createUserAuthenticator(config: AppConfig) {
       throw new ApiError(403, 'VEHICLE_LOOKUP_NOT_ALLOWED', 'This account is not eligible for vehicle lookup.');
     }
     request.vehicleUser = { subject: payload.sub, eligible };
+    request.vehicleIdentity = { subject: payload.sub, issuer: config.jwtIssuer };
+  };
+}
+
+export function createIdentityAuthenticator(config: AppConfig) {
+  const verify = createVerifier(config);
+  return async function authenticateIdentity(request: FastifyRequest): Promise<void> {
+    if (config.authMode === 'development' && config.nodeEnv !== 'production') {
+      request.vehicleIdentity = { subject: 'local-development-user', issuer: 'development' };
+      return;
+    }
+    const token = readBearer(request.headers.authorization);
+    if (!token || !verify) throw new ApiError(401, 'AUTHENTICATION_REQUIRED', 'Sign in to manage your consent records.');
+    let payload: JWTPayload;
+    try { payload = await verify(token); }
+    catch { throw new ApiError(401, 'INVALID_ACCESS_TOKEN', 'Your sign-in has expired. Please sign in again.'); }
+    if (typeof payload.sub !== 'string' || !payload.sub) throw new ApiError(401, 'INVALID_ACCESS_TOKEN', 'Your sign-in has expired. Please sign in again.');
+    request.vehicleIdentity = { subject: payload.sub, issuer: config.jwtIssuer };
   };
 }
 
@@ -65,6 +85,7 @@ export function createAdminAuthenticator(config: AppConfig) {
     let payload: JWTPayload;
     try { payload = await verify(token); }
     catch { throw new ApiError(401, 'INVALID_ADMIN_TOKEN', 'Administrator sign-in has expired or is invalid.'); }
+    if (typeof payload.sub !== 'string' || !payload.sub) throw new ApiError(401, 'INVALID_ADMIN_TOKEN', 'Administrator sign-in has expired or is invalid.');
     if (!rolesFrom(payload).includes(config.adminRole)) {
       throw new ApiError(403, 'ADMIN_ROLE_REQUIRED', 'This account does not have provider administration access.');
     }

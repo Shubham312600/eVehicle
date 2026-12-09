@@ -13,6 +13,8 @@ export type AppConfig = {
   adminRole: string;
   providerSettingsStore: 'memory' | 'postgres';
   databaseUrl: string;
+  consentAuditHmacKey: string;
+  consentAuditRetentionDays: number;
   mockProviderEnabled: boolean;
   stampMitraEnabled: boolean;
   stampMitraApiKey: string;
@@ -42,7 +44,8 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
 
   const config: AppConfig = {
     nodeEnv,
-    host: env.HOST ?? '127.0.0.1',
+    // Bind locally for development, but to the container interface in production.
+    host: env.HOST ?? (nodeEnv === 'production' ? '0.0.0.0' : '127.0.0.1'),
     port: number(env.PORT, 8080),
     trustProxy: env.TRUST_PROXY ?? '',
     logLevel: env.LOG_LEVEL ?? 'info',
@@ -55,6 +58,8 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     adminRole: env.ADMIN_ROLE ?? 'evehicle_admin',
     providerSettingsStore,
     databaseUrl: env.DATABASE_URL ?? '',
+    consentAuditHmacKey: env.CONSENT_AUDIT_HMAC_KEY ?? (nodeEnv === 'production' ? '' : 'development-only-consent-audit-key-do-not-use-in-production'),
+    consentAuditRetentionDays: number(env.CONSENT_AUDIT_RETENTION_DAYS, 365),
     mockProviderEnabled: bool(env.MOCK_PROVIDER_ENABLED, nodeEnv !== 'production'),
     stampMitraEnabled: bool(env.STAMP_MITRA_ENABLED, false),
     stampMitraApiKey: env.STAMP_MITRA_API_KEY ?? '',
@@ -73,6 +78,8 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     if (config.providerSettingsStore !== 'postgres' || !config.databaseUrl) {
       throw new Error('Production requires PostgreSQL-backed provider configuration.');
     }
+    if (Buffer.byteLength(config.consentAuditHmacKey, 'utf8') < 32) throw new Error('Production requires a consent audit HMAC key of at least 32 bytes.');
+    if (config.consentAuditRetentionDays < 30 || config.consentAuditRetentionDays > 3650) throw new Error('Consent audit retention must be between 30 and 3650 days.');
     if (config.mockProviderEnabled) throw new Error('Mock vehicle data cannot be enabled in production.');
     if (config.stampMitraApiKey.trim().startsWith('sk_test_')) throw new Error('StampMitra sandbox credentials cannot be used in production.');
     for (const value of [config.jwtIssuer, config.jwtJwksUrl]) {
@@ -85,5 +92,6 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     throw new Error('OIDC mode requires issuer, audience, and JWKS URL.');
   }
   if (config.providerSettingsStore === 'postgres' && !config.databaseUrl) throw new Error('PostgreSQL mode requires DATABASE_URL.');
+  if (config.consentAuditRetentionDays < 1 || config.consentAuditRetentionDays > 3650) throw new Error('Consent audit retention must be between 1 and 3650 days.');
   return config;
 }

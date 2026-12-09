@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHmac, randomUUID } from 'node:crypto';
 import type { Server } from 'node:http';
 import Fastify from 'fastify';
 import cors from '@fastify/cors';
@@ -8,7 +8,8 @@ import swaggerUi from '@fastify/swagger-ui';
 import type { Pool } from 'pg';
 import type { AppConfig } from './config.js';
 import { MemoryProviderConfigStore, type ProviderConfigStore, type ProviderRuntimeConfig } from './config/provider-config-store.js';
-import { createAdminAuthenticator, createUserAuthenticator } from './auth.js';
+import { createAdminAuthenticator, createIdentityAuthenticator, createUserAuthenticator } from './auth.js';
+import { MemoryConsentAuditStore, type ConsentAuditStore } from './audit/consent-audit-store.js';
 import { ApiError } from './domain/errors.js';
 import { isValidRegistration, normalizeRegistration, type ProviderId } from './domain/vehicle.js';
 import { HyperVergeProvider } from './providers/hyperverge.js';
@@ -16,11 +17,14 @@ import { MockVehicleProvider } from './providers/mock.js';
 import { ProviderManager } from './providers/provider-manager.js';
 import type { VehicleDataProvider } from './providers/provider.js';
 import { StampMitraProvider } from './providers/stampmitra.js';
+import { MemoryProviderRuntimeStateStore, type ProviderRuntimeStateStore } from './providers/runtime-state-store.js';
 
 export type AppDependencies = {
   config: AppConfig;
   providers?: VehicleDataProvider[];
   configStore?: ProviderConfigStore;
+  consentAuditStore?: ConsentAuditStore;
+  runtimeStateStore?: ProviderRuntimeStateStore;
   pool?: Pool;
 };
 
@@ -44,12 +48,16 @@ export function configuredProviders(config: AppConfig): VehicleDataProvider[] {
 export async function createApp(dependencies: AppDependencies) {
   const { config } = dependencies;
   const store = dependencies.configStore ?? new MemoryProviderConfigStore(defaultProviderConfigs(config));
+  const consentAuditStore = dependencies.consentAuditStore ?? new MemoryConsentAuditStore();
+  const runtimeStateStore = dependencies.runtimeStateStore ?? new MemoryProviderRuntimeStateStore();
   const providers = dependencies.providers ?? configuredProviders(config);
-  const manager = new ProviderManager(providers, store, config.nodeEnv === 'production', config.authMode === 'oidc');
+  const manager = new ProviderManager(providers, store, config.nodeEnv === 'production', config.authMode === 'oidc', Date.now, runtimeStateStore);
   const authenticateUser = createUserAuthenticator(config);
+  const authenticateIdentity = createIdentityAuthenticator(config);
   const authenticateAdmin = createAdminAuthenticator(config);
 
   const app = Fastify<Server>({
+    ajv: { customOptions: { removeAdditional: false } },
     logger: {
       level: config.logLevel,
       redact: ['req.headers.authorization', 'req.headers.cookie', 'res.headers.set-cookie'],
@@ -98,7 +106,7 @@ export async function createApp(dependencies: AppDependencies) {
     const statuses = await manager.status();
     const usableLive = statuses.filter((item) => item.enabled && item.configured && item.activationAllowed && !item.mockData);
     const liveProviderConfigured = usableLive.length > 0;
-    const liveLookupVerified = usableLive.some((item) => item.successes > 0);
+    const liveLookupVerified = usableLive.some((item) => item.recordsFound > 0);
     return {
       status: liveLookupVerified ? 'ok' : liveProviderConfigured ? 'unverified' : 'degraded',
       liveProviderConfigured,
@@ -135,9 +143,64 @@ export async function createApp(dependencies: AppDependencies) {
     if (!isValidRegistration(registrationNumber)) throw new ApiError(400, 'INVALID_REGISTRATION', 'Enter a valid Indian vehicle registration number.');
     if (!request.vehicleUser?.eligible) throw new ApiError(403, 'VEHICLE_LOOKUP_NOT_ALLOWED', 'This account is not eligible for vehicle lookup.');
     if (!body.consent.granted || body.consent.noticeVersion !== 'vehicle-lookup-v1') throw new ApiError(400, 'CONSENT_REQUIRED', 'Accept the vehicle data notice before lookup.');
+    const identity = request.vehicleIdentity;
+    if (!identity) throw new ApiError(401, 'AUTHENTICATION_REQUIRED', 'Sign in to use vehicle lookup.');
+    const userReference = createHmac('sha256', config.consentAuditHmacKey).update(`${identity.issuer}\n${identity.subject}`).digest('hex');
+    const consentedAt = new Date();
+    try {
+      await consentAuditStore.append({
+        userReference,
+        noticeVersion: body.consent.noticeVersion,
+        status: 'granted',
+        consentedAt,
+        expiresAt: new Date(consentedAt.getTime() + config.consentAuditRetentionDays * 24 * 60 * 60 * 1000),
+      });
+    } catch {
+      throw new ApiError(503, 'CONSENT_AUDIT_UNAVAILABLE', 'Vehicle lookup is temporarily unavailable. Please try again later.');
+    }
     const result = await manager.lookup(registrationNumber);
     if (result.kind === 'not_found') throw new ApiError(404, 'VEHICLE_NOT_FOUND', 'No vehicle record was found.');
     return { data: result.vehicle };
+  });
+
+  app.post('/api/v1/consent/withdraw', {
+    preHandler: authenticateIdentity,
+    schema: {
+      tags: ['consent'], security: [{ userBearer: [] }],
+      body: { type: 'object', additionalProperties: false, required: ['noticeVersion'], properties: { noticeVersion: { const: 'vehicle-lookup-v1' } } },
+    },
+  }, async (request) => {
+    const identity = request.vehicleIdentity;
+    if (!identity) throw new ApiError(401, 'AUTHENTICATION_REQUIRED', 'Sign in to manage your consent records.');
+    const consentedAt = new Date();
+    const userReference = createHmac('sha256', config.consentAuditHmacKey).update(`${identity.issuer}\n${identity.subject}`).digest('hex');
+    try {
+      await consentAuditStore.append({
+        userReference,
+        noticeVersion: 'vehicle-lookup-v1',
+        status: 'withdrawn',
+        consentedAt,
+        expiresAt: new Date(consentedAt.getTime() + config.consentAuditRetentionDays * 24 * 60 * 60 * 1000),
+      });
+    } catch {
+      throw new ApiError(503, 'CONSENT_AUDIT_UNAVAILABLE', 'Consent could not be recorded. Please try again later.');
+    }
+    return { status: 'withdrawn' };
+  });
+
+  app.delete('/api/v1/consent-audit/me', {
+    preHandler: authenticateIdentity,
+    schema: { tags: ['consent'], security: [{ userBearer: [] }] },
+  }, async (request) => {
+    const identity = request.vehicleIdentity;
+    if (!identity) throw new ApiError(401, 'AUTHENTICATION_REQUIRED', 'Sign in to manage your consent records.');
+    const userReference = createHmac('sha256', config.consentAuditHmacKey).update(`${identity.issuer}\n${identity.subject}`).digest('hex');
+    try {
+      await consentAuditStore.deleteForUser(userReference);
+    } catch {
+      throw new ApiError(503, 'CONSENT_AUDIT_UNAVAILABLE', 'Consent records could not be deleted. Please try again later.');
+    }
+    return { status: 'deleted' };
   });
 
   app.get('/api/v1/providers/status', {

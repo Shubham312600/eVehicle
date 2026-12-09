@@ -9,6 +9,7 @@ servers:
 tags:
   - name: health
   - name: vehicle
+  - name: consent
   - name: admin
 components:
   securitySchemes:
@@ -36,7 +37,7 @@ components:
       type: object
       required: [registrationNumber, registrationDate, manufacturer, model, manufacturingYear, fuelType, vehicleClass, rtoName, registrationStatus, insuranceValidUntil, pucValidUntil, fitnessValidUntil, dataSource, lastFetchedAt, isMock]
       properties:
-        registrationNumber: { type: string, example: MH12AB1234 }
+        registrationNumber: { type: string, example: XX00XX0000 }
         registrationDate: { type: [string, 'null'] }
         manufacturer: { type: [string, 'null'] }
         model: { type: [string, 'null'] }
@@ -66,14 +67,15 @@ components:
       allOf:
         - $ref: '#/components/schemas/ProviderSettings'
         - type: object
-          required: [configured, activationAllowed, mockData, circuit, consecutiveFailures, successes, lastSuccessAt, lastFailureAt]
+          required: [configured, activationAllowed, mockData, circuit, consecutiveFailures, successes, recordsFound, lastSuccessAt, lastFailureAt]
           properties:
             configured: { type: boolean }
             activationAllowed: { type: boolean }
             mockData: { type: boolean }
             circuit: { type: string, enum: [closed, open, half_open] }
             consecutiveFailures: { type: integer }
-            successes: { type: integer }
+            successes: { type: integer, description: Completed provider responses, including definitive no-record results. }
+            recordsFound: { type: integer, description: Matching vehicle records returned by this provider. }
             lastSuccessAt: { type: [string, 'null'], format: date-time }
             lastFailureAt: { type: [string, 'null'], format: date-time }
 paths:
@@ -83,7 +85,7 @@ paths:
       summary: Report API health and live provider verification status
       responses:
         '200':
-          description: Live lookup is verified only after a successful live provider result since this process started.
+          description: Live lookup is verified only after an enabled, configured, non-mock provider returns a matching record. The counters are shared and persistent; a no-record response does not verify a live record lookup.
           content:
             application/json:
               schema:
@@ -140,6 +142,36 @@ paths:
         '404': { description: Provider returned a definitive no-record result; content: { application/json: { schema: { $ref: '#/components/schemas/ApiError' } } } }
         '429': { description: Request limit exceeded; content: { application/json: { schema: { $ref: '#/components/schemas/ApiError' } } } }
         '503': { description: No provider is available; content: { application/json: { schema: { $ref: '#/components/schemas/ApiError' } } } }
+  /api/v1/consent/withdraw:
+    post:
+      tags: [consent]
+      summary: Record withdrawal of the current vehicle data consent
+      description: Stores a pseudonymous user reference, notice version, status, server timestamp, and expiry. It does not store a registration number.
+      security: [{ userBearer: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [noticeVersion]
+              properties:
+                noticeVersion: { const: vehicle-lookup-v1 }
+      responses:
+        '200': { description: Withdrawal recorded. }
+        '401': { description: Missing or invalid OIDC access token; content: { application/json: { schema: { $ref: '#/components/schemas/ApiError' } } } }
+        '503': { description: Consent audit storage is unavailable; content: { application/json: { schema: { $ref: '#/components/schemas/ApiError' } } } }
+  /api/v1/consent-audit/me:
+    delete:
+      tags: [consent]
+      summary: Delete consent audit records for the signed-in identity
+      description: The server derives the caller's pseudonymous reference from the verified OIDC identity. Caller-supplied user references are ignored; lookup data is not stored in this ledger.
+      security: [{ userBearer: [] }]
+      responses:
+        '200': { description: The caller's consent audit records were deleted. }
+        '401': { description: Missing or invalid OIDC access token; content: { application/json: { schema: { $ref: '#/components/schemas/ApiError' } } } }
+        '503': { description: Consent audit storage is unavailable; content: { application/json: { schema: { $ref: '#/components/schemas/ApiError' } } } }
   /api/v1/providers/status:
     get:
       tags: [admin]

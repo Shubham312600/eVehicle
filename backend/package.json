@@ -9,7 +9,8 @@
     "build": "tsc -p tsconfig.json",
     "start": "node dist/server.js",
     "test": "tsx --test tests/app.test.ts tests/providers.test.ts tests/manager.test.ts tests/provider-mode.test.ts tests/mobile-integration.test.ts",
-    "migrate": "node --env-file=.env scripts/migrate.mjs"
+    "migrate": "node --env-file=.env scripts/migrate.mjs",
+    "prune": "node --env-file=.env scripts/prune-data.mjs"
   },
   "dependencies": {
     "@fastify/cors": "^11.4.3",

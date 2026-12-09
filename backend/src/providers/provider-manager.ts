@@ -2,27 +2,26 @@ import type { ProviderConfigStore, ProviderRuntimeConfig } from '../config/provi
 import type { ProviderId, ProviderLookupResult } from '../domain/vehicle.js';
 import { ApiError } from '../domain/errors.js';
 import { ProviderError, type VehicleDataProvider } from './provider.js';
-
-type Circuit = { failures: number; openUntil: number; successes: number; lastSuccessAt: string | null; lastFailureAt: string | null; state: 'closed' | 'open' | 'half_open' };
+import { MemoryProviderRuntimeStateStore, type ProviderCircuit, type ProviderRuntimeStateStore } from './runtime-state-store.js';
 
 export type ProviderStatus = ProviderRuntimeConfig & {
   configured: boolean;
   activationAllowed: boolean;
   mockData: boolean;
-  circuit: Circuit['state'];
+  circuit: ProviderCircuit;
   consecutiveFailures: number;
   successes: number;
+  recordsFound: number;
   lastSuccessAt: string | null;
   lastFailureAt: string | null;
 };
 
 const CIRCUIT_FAILURE_THRESHOLD = 3;
 const CIRCUIT_OPEN_MS = 30_000;
+const HALF_OPEN_PROBE_LEASE_MS = 15_000;
 
 export class ProviderManager {
   private readonly providers: Map<ProviderId, VehicleDataProvider>;
-  private readonly circuits = new Map<ProviderId, Circuit>();
-  private readonly windows = new Map<ProviderId, number[]>();
 
   constructor(
     providers: VehicleDataProvider[],
@@ -30,6 +29,7 @@ export class ProviderManager {
     private readonly production: boolean,
     private readonly allowLiveProviders = !production,
     private readonly now: () => number = Date.now,
+    private readonly runtimeState: ProviderRuntimeStateStore = new MemoryProviderRuntimeStateStore(),
   ) {
     this.providers = new Map(providers.map((provider) => [provider.id, provider]));
   }
@@ -44,14 +44,14 @@ export class ProviderManager {
     if (configured.length === 0) throw new ApiError(503, 'NO_PROVIDER_AVAILABLE', 'Vehicle lookup is temporarily unavailable.');
 
     const errors: ProviderError[] = [];
-    for (let index = 0; index < configured.length; index += 1) {
-      const setting = configured[index];
+    for (const setting of configured) {
       const provider = this.providers.get(setting.providerId)!;
-      const circuit = this.getCircuit(provider.id);
-      if (circuit.state === 'open' && circuit.openUntil > this.now()) continue;
-      if (circuit.state === 'open') circuit.state = 'half_open';
+      const now = this.now();
+      const permitted = await this.runtimeState.acquirePermit(provider.id, now, HALF_OPEN_PROBE_LEASE_MS);
+      if (!permitted) continue;
 
-      if (!this.takeRateSlot(provider.id, setting.maxCallsPerMinute)) {
+      if (!await this.runtimeState.consumeRateSlot(provider.id, setting.maxCallsPerMinute, now)) {
+        await this.runtimeState.releasePermit(provider.id);
         const limited = new ProviderError(provider.id, 'rate_limited', 'Provider request limit reached.', true);
         errors.push(limited);
         if (!setting.fallbackOnRateLimit) {
@@ -63,23 +63,23 @@ export class ProviderManager {
       try {
         const vehicle = await this.withTimeout(provider, registrationNumber, setting.timeoutMs);
         if (!vehicle) {
-          this.resetCircuit(provider.id);
+          await this.runtimeState.recordResponse(provider.id, false, this.now());
           return { kind: 'not_found' };
         }
         if (vehicle.dataSource !== provider.dataSource || vehicle.isMock !== provider.isMock) {
           throw new ProviderError(provider.id, 'malformed_response', 'Provider source metadata did not match its configured environment.');
         }
-        this.resetCircuit(provider.id);
+        await this.runtimeState.recordResponse(provider.id, true, this.now());
         return { kind: 'found', vehicle };
       } catch (error) {
         const providerError = error instanceof ProviderError
           ? error
           : new ProviderError(provider.id, 'unknown', 'Vehicle provider failed.');
         if (providerError.kind === 'not_found') {
-          this.resetCircuit(provider.id);
+          await this.runtimeState.recordResponse(provider.id, false, this.now());
           return { kind: 'not_found' };
         }
-        this.recordFailure(provider.id);
+        await this.runtimeState.recordFailure(provider.id, CIRCUIT_FAILURE_THRESHOLD, CIRCUIT_OPEN_MS, this.now());
         errors.push(providerError);
         const mayFallback = providerError.retryable
           && (providerError.kind !== 'rate_limited' || setting.fallbackOnRateLimit)
@@ -99,22 +99,22 @@ export class ProviderManager {
 
   async status(): Promise<ProviderStatus[]> {
     const settings = await this.store.list();
-    return settings.map((item) => {
+    return Promise.all(settings.map(async (item) => {
       const provider = this.providers.get(item.providerId);
-      const circuit = this.getCircuit(item.providerId);
-      const state = circuit.state === 'open' && circuit.openUntil <= this.now() ? 'half_open' : circuit.state;
+      const state = await this.runtimeState.getState(item.providerId, this.now());
       return {
         ...item,
         configured: provider?.isConfigured() ?? false,
         activationAllowed: provider ? (provider.isMock ? !this.production : this.allowLiveProviders) : false,
         mockData: provider?.isMock ?? item.providerId === 'mock',
-        circuit: state,
-        consecutiveFailures: circuit.failures,
-        successes: circuit.successes,
-        lastSuccessAt: circuit.lastSuccessAt,
-        lastFailureAt: circuit.lastFailureAt,
+        circuit: state.circuit,
+        consecutiveFailures: state.consecutiveFailures,
+        successes: state.successes,
+        recordsFound: state.recordsFound,
+        lastSuccessAt: state.lastSuccessAt,
+        lastFailureAt: state.lastFailureAt,
       };
-    });
+    }));
   }
 
   async configure(items: ProviderRuntimeConfig[]): Promise<void> {
@@ -154,43 +154,5 @@ export class ProviderManager {
     });
     try { return await Promise.race([provider.lookup(registrationNumber, controller.signal), deadline]); }
     finally { if (timeout) clearTimeout(timeout); }
-  }
-
-  private takeRateSlot(id: ProviderId, limit: number): boolean {
-    if (limit <= 0) return true;
-    const now = this.now();
-    const window = (this.windows.get(id) ?? []).filter((time) => now - time < 60_000);
-    if (window.length >= limit) { this.windows.set(id, window); return false; }
-    window.push(now);
-    this.windows.set(id, window);
-    return true;
-  }
-
-  private getCircuit(id: ProviderId): Circuit {
-    let circuit = this.circuits.get(id);
-    if (!circuit) {
-      circuit = { failures: 0, openUntil: 0, successes: 0, lastSuccessAt: null, lastFailureAt: null, state: 'closed' };
-      this.circuits.set(id, circuit);
-    }
-    return circuit;
-  }
-
-  private recordFailure(id: ProviderId) {
-    const circuit = this.getCircuit(id);
-    circuit.failures += 1;
-    circuit.lastFailureAt = new Date(this.now()).toISOString();
-    if (circuit.failures >= CIRCUIT_FAILURE_THRESHOLD) {
-      circuit.state = 'open';
-      circuit.openUntil = this.now() + CIRCUIT_OPEN_MS;
-    }
-  }
-
-  private resetCircuit(id: ProviderId) {
-    const circuit = this.getCircuit(id);
-    circuit.failures = 0;
-    circuit.openUntil = 0;
-    circuit.state = 'closed';
-    circuit.successes += 1;
-    circuit.lastSuccessAt = new Date(this.now()).toISOString();
   }
 }

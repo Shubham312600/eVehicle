@@ -4,6 +4,8 @@ An independently rebuilt React Native app and Node.js backend based on a static 
 
 ## Current status
 
+See the [implementation report](IMPLEMENTATION_REPORT.md) for the architecture, provider onboarding research, deployment steps, test results and remaining production requirements.
+
 - The mobile app has account sign-in using OIDC authorization code with PKCE, secure token storage and refresh-token support. It requires the app owner’s OIDC issuer/client setup and a trusted issuer claim for lookup eligibility.
 - The backend verifies OIDC access tokens and enforces the administrator role on provider status and configuration routes.
 - StampMitra and HyperVerge provider adapters, provider priority/fallback, request timeouts, provider rate limits and a circuit breaker are implemented. Provider settings can be switched through the admin API and PostgreSQL without an Android app update.

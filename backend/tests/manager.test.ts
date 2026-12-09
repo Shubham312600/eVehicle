@@ -6,6 +6,7 @@ import type { ProviderId, VehicleDetails } from '../src/domain/vehicle.js';
 import { MockVehicleProvider } from '../src/providers/mock.js';
 import { ProviderError, type VehicleDataProvider } from '../src/providers/provider.js';
 import { ProviderManager } from '../src/providers/provider-manager.js';
+import { MemoryProviderRuntimeStateStore } from '../src/providers/runtime-state-store.js';
 
 const sample: VehicleDetails = {
   registrationNumber: 'XX00XX0000', registrationDate: null, manufacturer: 'Test', model: null, manufacturingYear: null,
@@ -39,6 +40,18 @@ test('not-found is definitive and does not trigger a paid fallback', async () =>
   const manager = new ProviderManager([primary, secondary], new MemoryProviderConfigStore([config('stampmitra', { fallbackOnTimeout: true }), config('hyperverge', { priority: 2 })]), false, true);
   assert.deepEqual(await manager.lookup('XX00XX0000'), { kind: 'not_found' });
   assert.equal(secondaryCalls, 0);
+  const status = await manager.status();
+  assert.equal(status[0].successes, 1);
+  assert.equal(status[0].recordsFound, 0);
+});
+
+test('a found provider record is counted separately from completed responses', async () => {
+  const provider = fakeProvider('stampmitra', async () => ({ ...sample, dataSource: 'stampmitra' }));
+  const manager = new ProviderManager([provider], new MemoryProviderConfigStore([config('stampmitra')]), false, true);
+  assert.equal((await manager.lookup('XX00XX0000')).kind, 'found');
+  const status = await manager.status();
+  assert.equal(status[0].successes, 1);
+  assert.equal(status[0].recordsFound, 1);
 });
 
 test('invalid input and provider authentication errors do not fall back', async () => {
@@ -155,4 +168,45 @@ test('provider data source must match live or sandbox configuration', async () =
   const broken = fakeProvider('stampmitra', async () => ({ ...sample, isMock: true, dataSource: 'stampmitra' }));
   const manager = new ProviderManager([broken], new MemoryProviderConfigStore([config('stampmitra')]), false, true);
   await assert.rejects(manager.lookup('XX00XX0000'), (error: unknown) => error instanceof ApiError && error.code === 'PROVIDER_UNAVAILABLE');
+});
+
+test('shared provider state enforces rate limits and shares found-record health across managers', async () => {
+  const runtimeState = new MemoryProviderRuntimeStateStore();
+  const providerConfig = new MemoryProviderConfigStore([config('stampmitra', { maxCallsPerMinute: 1 })]);
+  let calls = 0;
+  const provider = fakeProvider('stampmitra', async () => { calls += 1; return { ...sample, dataSource: 'stampmitra' }; });
+  const first = new ProviderManager([provider], providerConfig, false, true, Date.now, runtimeState);
+  const second = new ProviderManager([provider], providerConfig, false, true, Date.now, runtimeState);
+
+  assert.equal((await first.lookup('XX00XX0000')).kind, 'found');
+  await assert.rejects(second.lookup('XX00XX0000'), (error: unknown) => error instanceof ApiError && error.code === 'PROVIDER_RATE_LIMITED');
+  assert.equal(calls, 1);
+  assert.equal((await second.status())[0].recordsFound, 1);
+});
+
+test('shared circuit breaker permits only one half-open probe across managers', async () => {
+  let now = 1_000;
+  let calls = 0;
+  let fail = true;
+  const runtimeState = new MemoryProviderRuntimeStateStore();
+  const providerConfig = new MemoryProviderConfigStore([config('stampmitra')]);
+  const provider = fakeProvider('stampmitra', async () => {
+    calls += 1;
+    if (fail) throw new ProviderError('stampmitra', 'unavailable', 'offline', true);
+    return { ...sample, dataSource: 'stampmitra' };
+  });
+  const first = new ProviderManager([provider], providerConfig, false, true, () => now, runtimeState);
+  const second = new ProviderManager([provider], providerConfig, false, true, () => now, runtimeState);
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    await assert.rejects(first.lookup('XX00XX0000'), (error: unknown) => error instanceof ApiError && error.code === 'ALL_PROVIDERS_UNAVAILABLE');
+  }
+  assert.equal((await second.status())[0].circuit, 'open');
+
+  fail = false;
+  now += 30_001;
+  const probes = await Promise.allSettled([first.lookup('XX00XX0000'), second.lookup('XX00XX0000')]);
+  assert.equal(calls, 4);
+  assert.equal(probes.filter((result) => result.status === 'fulfilled').length, 1);
+  assert.equal(probes.filter((result) => result.status === 'rejected').length, 1);
+  assert.equal((await second.status())[0].recordsFound, 1);
 });

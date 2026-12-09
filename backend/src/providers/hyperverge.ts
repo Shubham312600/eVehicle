@@ -58,6 +58,21 @@ export class HyperVergeProvider implements VehicleDataProvider {
     }
     const insurance = isObject(rcInfo.vehicle_insurance_details) ? rcInfo.vehicle_insurance_details : {};
     const puc = isObject(rcInfo.vehicle_pucc_details) ? rcInfo.vehicle_pucc_details : {};
+    const hasVehicleRecord = [
+      returnedRegistration,
+      readText(rcInfo, 'reg_date'),
+      readText(rcInfo, 'vehicle_manufacturer_name'),
+      readText(rcInfo, 'model'),
+      readText(rcInfo, 'manufacturing_yr'),
+      readText(rcInfo, 'fuel_descr'),
+      readText(rcInfo, 'vehicle_class_desc'),
+      readText(rcInfo, 'office_name'),
+      readText(rcInfo, 'status'),
+      readText(insurance, 'insurance_upto'),
+      readText(puc, 'pucc_upto'),
+      readText(rcInfo, 'fit_upto'),
+    ].some(Boolean);
+    if (!hasVehicleRecord) throw new ProviderError(this.id, 'malformed_response', 'Provider response did not contain a vehicle record.', true);
 
     return {
       registrationNumber,

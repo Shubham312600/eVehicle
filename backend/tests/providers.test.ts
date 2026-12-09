@@ -12,7 +12,7 @@ afterEach(() => { globalThis.fetch = savedFetch; });
 test('StampMitra parser normalizes documented fields and omits owner data', async () => {
   const payload = await fixture('stampmitra-success.json');
   globalThis.fetch = (async () => new Response(JSON.stringify(payload), { status: 200, headers: { 'content-type': 'application/json' } })) as typeof fetch;
-  const provider = new StampMitraProvider('sk_live_test-only-key');
+  const provider = new StampMitraProvider('synthetic-live-key-placeholder');
   const result = await provider.lookup('XX00XX0000', new AbortController().signal);
   assert.equal(result?.dataSource, 'stampmitra');
   assert.equal(result?.registrationDate, '2022-08-12');
@@ -62,10 +62,41 @@ test('malformed provider JSON is rejected', async () => {
   );
 });
 
+test('an empty successful provider payload is not counted as a vehicle record', async () => {
+  globalThis.fetch = (async () => new Response(JSON.stringify({
+    status: 'success', statusCode: 200, result: { rcInfo: {} },
+  }), { status: 200, headers: { 'content-type': 'application/json' } })) as typeof fetch;
+  await assert.rejects(
+    new HyperVergeProvider('synthetic-id', 'synthetic-key').lookup('XX00XX0000', new AbortController().signal),
+    (error: unknown) => error instanceof ProviderError && error.kind === 'malformed_response',
+  );
+});
+
 test('explicit negative provider result becomes not found', async () => {
   globalThis.fetch = (async () => new Response(JSON.stringify({ status: 'failure', statusCode: 404 }), { status: 200 })) as typeof fetch;
   const result = await new HyperVergeProvider('id', 'key').lookup('XX00XX0000', new AbortController().signal);
   assert.equal(result, null);
+});
+
+test('missing optional provider fields remain null instead of being filled with invented values', async () => {
+  globalThis.fetch = (async () => new Response(JSON.stringify({
+    regNo: 'XX00XX0000', registrationStatus: 'VALID',
+  }), { status: 200, headers: { 'content-type': 'application/json' } })) as typeof fetch;
+  const stampMitra = await new StampMitraProvider('synthetic-live-key-placeholder').lookup('XX00XX0000', new AbortController().signal);
+  assert.equal(stampMitra?.manufacturer, null);
+  assert.equal(stampMitra?.model, null);
+  assert.equal(stampMitra?.fuelType, null);
+  assert.equal(stampMitra?.insuranceValidUntil, null);
+
+  globalThis.fetch = (async () => new Response(JSON.stringify({
+    status: 'success', statusCode: 200, result: { rcInfo: { reg_no: 'XX00XX0000' } },
+  }), { status: 200, headers: { 'content-type': 'application/json' } })) as typeof fetch;
+  const hyperVerge = await new HyperVergeProvider('synthetic-id', 'synthetic-key').lookup('XX00XX0000', new AbortController().signal);
+  assert.equal(hyperVerge?.manufacturer, null);
+  assert.equal(hyperVerge?.model, null);
+  assert.equal(hyperVerge?.fuelType, null);
+  assert.equal(hyperVerge?.insuranceValidUntil, null);
+  assert.equal(hyperVerge?.pucValidUntil, null);
 });
 
 test('HyperVerge string status codes map 404 to a definitive not-found result', async () => {
