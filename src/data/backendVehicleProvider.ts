@@ -12,10 +12,11 @@ type BackendErrorBody = { data?: BackendVehicleData; error?: { code?: string; me
 
 export class BackendVehicleProvider implements VehicleProvider {
   readonly requiresConsent = true;
-  constructor(private readonly baseUrl: string, private readonly tokenReader = getAccessToken, private readonly developmentBuild = __DEV__) {}
+  constructor(private readonly baseUrl: string | undefined, private readonly tokenReader = getAccessToken, private readonly developmentBuild = __DEV__) {}
 
   async searchVehicle(registration: string, consentGranted = false): Promise<ProviderResult<VehicleRecord>> {
     if (!consentGranted) throw new Error('Confirm that you own this vehicle or have the owner’s permission before lookup.');
+    if (!this.baseUrl) throw new Error('Vehicle lookup is not configured in this build. Set the backend URL and rebuild the app. No registration number was sent.');
     const token = await this.tokenReader();
     if (!token) throw new Error('Sign-in is not connected yet. No registration number was sent.');
     let response: Response;

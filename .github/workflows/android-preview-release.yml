@@ -6,6 +6,14 @@ on:
       - codex/vehicleinfo-reconstruction
     paths:
       - .github/workflows/android-preview-release.yml
+      - App.tsx
+      - app.json
+      - index.ts
+      - package.json
+      - package-lock.json
+      - tsconfig.json
+      - src/**
+      - assets/**
   workflow_dispatch:
 
 permissions:

@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import type { FeatureId } from '../data/types';
 import { features } from '../data/features';
-import { localSampleMode, vehicleProvider } from '../data/vehicleProvider';
+import { backendBaseUrlConfigured, localSampleMode, vehicleProvider } from '../data/vehicleProvider';
 import { colors, spacing } from '../theme';
 import { ConsentToggle, FeatureTile, MockNotice, PrimaryButton, RegistrationInput, SectionTitle, Surface, commonStyles } from '../components/ui';
 
@@ -31,7 +31,7 @@ export function HomeScreen({ onSearch, onOpenFeature, onOpenServices, onOpenGara
       <View style={styles.topLine}>
         <View style={styles.brandMark}><Text style={styles.brandGlyph}>V</Text></View>
         <View style={{ flex: 1 }}><Text style={styles.brandName}>VehicleInfo</Text><Text style={styles.brandTag}>Everything for your vehicle</Text></View>
-        <Text style={styles.mockChip}>DEMO</Text>
+        <Text style={styles.mockChip}>{localSampleMode ? 'DEMO' : backendBaseUrlConfigured ? 'API SET' : 'SETUP'}</Text>
       </View>
 
       <View style={styles.hero}>
@@ -48,7 +48,9 @@ export function HomeScreen({ onSearch, onOpenFeature, onOpenServices, onOpenGara
         </View>
       </View>
 
-      <MockNotice />
+      {localSampleMode
+        ? <MockNotice />
+        : <MockNotice>{backendBaseUrlConfigured ? 'BACKEND URL SET • SIGN-IN AND AUTHORIZED PROVIDER ACCESS ARE STILL REQUIRED' : 'BACKEND NOT CONFIGURED • VEHICLE LOOKUPS ARE UNAVAILABLE'}</MockNotice>}
 
       <View style={styles.sectionHead}><SectionTitle title="Popular services" action="See all" onAction={onOpenServices} /></View>
       <Surface style={styles.featureCard}>
@@ -66,7 +68,9 @@ export function HomeScreen({ onSearch, onOpenFeature, onOpenServices, onOpenGara
         </View>
         <Text style={styles.chevron}>›</Text>
       </Surface>
-      <View style={styles.footer}><Text style={styles.footerText}>This preview uses invented data and does not contact government or payment services.</Text></View>
+      <View style={styles.footer}><Text style={styles.footerText}>{localSampleMode
+        ? 'This development preview uses invented data and does not contact government or payment services.'
+        : 'Vehicle lookup requires a configured backend, identity provider, and authorized data provider.'}</Text></View>
     </ScrollView>
   );
 }

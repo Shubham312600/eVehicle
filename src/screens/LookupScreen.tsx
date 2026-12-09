@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { ConsentToggle, MockNotice, PrimaryButton, RegistrationInput, SecondaryButton, Surface, commonStyles } from '../components/ui';
 import { colors } from '../theme';
-import { localSampleMode, vehicleProvider } from '../data/vehicleProvider';
+import { backendBaseUrlConfigured, localSampleMode, vehicleProvider } from '../data/vehicleProvider';
 
 export function LookupScreen({ onSearch, onBack }: { onSearch: (registration: string, consentGranted: boolean) => Promise<void>; onBack: () => void }) {
   const [registration, setRegistration] = useState('');
@@ -20,7 +20,9 @@ export function LookupScreen({ onSearch, onBack }: { onSearch: (registration: st
     <ScrollView contentContainerStyle={commonStyles.scrollContent} keyboardShouldPersistTaps="handled">
       <Text style={commonStyles.title}>Vehicle registration</Text>
       <Text style={commonStyles.body}>Enter a registration number to open the available vehicle information.</Text>
-      {vehicleProvider.requiresConsent ? <MockNotice>LOOKUP REQUEST • SOURCE AND SAMPLE STATUS ARE SHOWN ON THE RESULT</MockNotice> : <MockNotice />}
+      {vehicleProvider.requiresConsent
+        ? <MockNotice>{backendBaseUrlConfigured ? 'BACKEND MODE • SIGN-IN AND AN AUTHORIZED PROVIDER ARE REQUIRED' : 'BACKEND URL NOT SET • LOOKUPS ARE UNAVAILABLE'}</MockNotice>
+        : <MockNotice />}
       <Surface style={styles.form}>
         <Text style={styles.label}>Registration number</Text>
         <RegistrationInput value={registration} onChangeText={setRegistration} onSubmit={submit} />
@@ -36,7 +38,10 @@ export function LookupScreen({ onSearch, onBack }: { onSearch: (registration: st
         <Text style={styles.tipIcon}>🔒</Text>
         <View style={{ flex: 1, gap: 4 }}>
           <Text style={styles.tipTitle}>Privacy by design</Text>
-          <Text style={commonStyles.body}>{vehicleProvider.requiresConsent ? 'The backend sends the number to its selected provider. A provider may return personal details and may charge the service operator. This app does not save the lookup; provider processing follows its own terms.' : 'This preview has no connection to vehicle databases. Only the fictional sample number returns a result.'}</Text>
+          <Text style={commonStyles.body}>{vehicleProvider.requiresConsent ? backendBaseUrlConfigured
+            ? 'After sign-in and consent, the backend sends the number to its selected authorized provider. Provider terms apply; this app does not save the lookup.'
+            : 'A backend URL, identity provider, and authorized data provider must be configured before a lookup can work. No registration number is sent from this build.'
+            : 'This development preview has no connection to vehicle databases. Only the fictional sample number returns a result.'}</Text>
         </View>
       </Surface>
       <SecondaryButton title="Back" onPress={onBack} />
